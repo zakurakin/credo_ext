@@ -148,6 +148,16 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistency do
 
   @doc """
   Runs the check on a source file using the supplied check parameters.
+
+  ## Parameters
+
+  - `source_file` - the source file to check.
+  - `params` - the configured Credo check parameters.
+
+  ## Examples
+
+      iex> run(Credo.SourceFile.parse("defmodule Sample do; def ok, do: :ok; end", "sample.ex"), [])
+      []
   """
   @impl Credo.Check
   @spec run(SourceFile.t(), Keyword.t()) :: [Credo.Issue.t()]
