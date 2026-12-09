@@ -10,7 +10,7 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistency do
     explanations: [
       check: """
       Ensures that if one function starting with `do:` keyword definition within the module spans multiple lines
-      (i.e., `do:` on a new line), all similar function definitions with the same name must also be multi-line for consistency.
+      (i.e., `do:` on a new line), all keyword-style function definitions in that module must also put `do:` on a new line.
 
       https://github.com/rrrene/credo/blob/master/CHANGELOG.md#add-ids-to-checks,
       Checks are sorted by IDs, considering naming convention, the `ID` of this custom check is `EX31001`, where:
@@ -146,122 +146,91 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistency do
 
   alias Credo.SourceFile
 
-  @do_atom_same_line_regex ~r/, do: /
-  @do_atom_before_new_line_regex ~r/(, )?do:\s*$/
-  @do_atom_after_new_line_regex ~r/\s*do:/
-  @do_regular_regex ~r/\sdo\s*$/
-
   @doc """
-  Run the check on the given source file.
+  Runs the check on a source file using the supplied check parameters.
+
+  ## Parameters
+
+  - `source_file` - the source file to check.
+  - `params` - the configured Credo check parameters.
+
+  ## Examples
+
+      iex> run(Credo.SourceFile.parse("defmodule Sample do; def ok, do: :ok; end", "sample.ex"), [])
+      []
   """
   @impl Credo.Check
+  @spec run(SourceFile.t(), Keyword.t()) :: [Credo.Issue.t()]
   def run(%SourceFile{} = source_file, params) do
     issue_meta = IssueMeta.for(source_file, params)
     source = SourceFile.source(source_file)
-    ast = SourceFile.ast(source_file)
+    source_lines = source |> String.split("\n") |> List.to_tuple()
 
-    ast
-    |> extract_do_atom_function_definitions(source)
-    |> map_issues(issue_meta)
-  end
+    case Code.string_to_quoted(source, columns: true, emit_warnings: false, literal_encoder: &encode_literal/2) do
+      {:ok, ast} ->
+        ast
+        |> extract_function_definitions(source_lines)
+        |> Enum.group_by(fn {module, _line_no, _format} -> module end)
+        |> Enum.flat_map(fn {_module, functions} -> map_inconsistent_issues(functions, issue_meta) end)
+        |> Enum.sort_by(& &1.line_no)
 
-  defp map_issues(module_functions, issue_meta) do
-    module_functions
-    |> Enum.group_by(fn {name, _line_no, _format} -> name end)
-    |> Enum.flat_map(fn {_name, functions} ->
-      map_inconsistent_issues(functions, issue_meta)
-    end)
-  end
-
-  defp map_inconsistent_issues(functions, issue_meta) do
-    formats =
-      functions
-      |> Enum.map(fn {_name, _line_no, format} -> format end)
-      |> MapSet.new()
-
-    if MapSet.size(formats) > 1 do
-      Enum.map(functions, &map_issue_for(&1, issue_meta))
-    else
-      []
+      {:error, _error} ->
+        []
     end
   end
 
-  defp map_issue_for({_name, line_no, _format}, issue_meta) do
-    format_issue(
-      issue_meta,
-      message:
-        "Inconsistent formatting: if one function, starting with `do:` keyword definition within the module, spans " <>
-          "multiple lines, all similar function definitions with the same name must also be multi-line for consistency.",
-      line_no: line_no
-    )
-  end
+  defp encode_literal(literal, meta), do: {:ok, {:__block__, meta, [literal]}}
 
-  # AST Traversal to extract function definitions and check their format (single-line or multi-line)
-  defp extract_do_atom_function_definitions(ast, source_code) do
-    source_lines = String.split(source_code, "\n")
-
-    # Traverse the AST to extract function definitions
-    {_ast, functions} =
-      Macro.prewalk(ast, [], fn
-        # Match function definitions (def or defp)
-        {access, meta, [head, _body]} = node, acc when access in [:def, :defp] ->
-          case function_head(head) do
-            {name, args} ->
-              name_with_arity = "#{inspect(name)}/#{get_args_length(args)}"
-              function_type = meta[:line] |> get_do_line(source_lines) |> get_function_type()
-              {node, [{name_with_arity, meta[:line], function_type} | acc]}
-
-            :error ->
-              {node, acc}
-          end
-
-        # If not a function definition, just continue traversal
-        other, acc ->
-          {other, acc}
-      end)
+  defp extract_function_definitions(ast, source_lines) do
+    {_ast, {_modules, functions}} =
+      Macro.traverse(ast, {[], []}, &enter_node(&1, &2, source_lines), &leave_node/2)
 
     functions
-    |> Enum.reverse()
-    |> Enum.filter(fn {_name, _line_no, type} -> type != :ignore end)
   end
 
-  defp function_head({:when, _meta, [head | _guards]}), do: function_head(head)
-
-  defp function_head({name, _meta, nil}) when is_atom(name), do: {name, []}
-
-  defp function_head({name, _meta, args}) when is_atom(name) and is_list(args), do: {name, args}
-
-  defp function_head(_head), do: :error
-
-  defp get_args_length(nil), do: 0
-
-  defp get_args_length(args) when is_list(args), do: length(args)
-
-  defp get_args_length(_args) do
-    0
+  defp enter_node({:defmodule, meta, _args} = node, {modules, functions}, _source_lines) do
+    {node, {[{meta[:line], meta[:column]} | modules], functions}}
   end
 
-  defp get_do_line(line_number, source_lines) do
-    line = Enum.at(source_lines, line_number - 1)
-
-    cond do
-      nil == line -> nil
-      Regex.match?(@do_atom_same_line_regex, line) -> line
-      Regex.match?(@do_atom_before_new_line_regex, line) -> line
-      Regex.match?(@do_atom_after_new_line_regex, line) -> line
-      Regex.match?(@do_regular_regex, line) -> line
-      true -> get_do_line(line_number + 1, source_lines)
+  defp enter_node(
+         {access, meta, [_head, [{{:__block__, keyword_meta, [:do]}, _body}]]} = node,
+         {modules, functions},
+         source_lines
+       )
+       when access in [:def, :defp] do
+    if keyword_meta[:format] == :keyword do
+      line = elem(source_lines, keyword_meta[:line] - 1)
+      prefix = String.slice(line, 0, keyword_meta[:column] - 1)
+      format = if String.trim(prefix) == "", do: :next_line, else: :same_line
+      {node, {modules, [{modules, meta[:line], format} | functions]}}
+    else
+      {node, {modules, functions}}
     end
   end
 
-  defp get_function_type(body_line) do
-    cond do
-      body_line == nil -> :ignore
-      Regex.match?(@do_atom_same_line_regex, body_line) -> :same_line
-      Regex.match?(@do_atom_before_new_line_regex, body_line) -> :next_line
-      Regex.match?(@do_atom_after_new_line_regex, body_line) -> :next_line
-      Regex.match?(@do_regular_regex, body_line) -> :ignore
-      true -> :next_line
+  defp enter_node(node, acc, _source_lines), do: {node, acc}
+
+  defp leave_node({:defmodule, _meta, _args} = node, {[_module | modules], functions}) do
+    {node, {modules, functions}}
+  end
+
+  defp leave_node(node, acc), do: {node, acc}
+
+  defp map_inconsistent_issues(functions, issue_meta) do
+    formats = MapSet.new(functions, fn {_module, _line_no, format} -> format end)
+
+    if MapSet.size(formats) > 1 do
+      Enum.map(functions, fn {_module, line_no, _format} ->
+        format_issue(
+          issue_meta,
+          message:
+            "Inconsistent formatting: if one keyword-style function puts `do:` on a new line, " <>
+              "all keyword-style functions in that module must put `do:` on a new line.",
+          line_no: line_no
+        )
+      end)
+    else
+      []
     end
   end
 end

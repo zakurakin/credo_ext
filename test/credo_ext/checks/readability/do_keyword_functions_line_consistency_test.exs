@@ -98,7 +98,7 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistencyTest do
     |> refute_issues()
   end
 
-  test "should NOT report mixed formatting from different functions" do
+  test "reports mixed formatting from different functions" do
     [
       """
       defmodule CredoSampleModule do
@@ -111,7 +111,7 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistencyTest do
     ]
     |> to_source_files()
     |> run_check(DoKeywordFunctionsLineConsistency)
-    |> refute_issues()
+    |> assert_issues(fn issues -> assert length(issues) == 2 end)
   end
 
   test "should report mixed formatting for guarded functions with the same arity" do
@@ -396,7 +396,7 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistencyTest do
     |> to_source_files()
     |> run_check(DoKeywordFunctionsLineConsistency)
     |> assert_issues(fn issues ->
-      assert Enum.count(issues) == 7
+      assert Enum.count(issues) == 11
     end)
   end
 
@@ -464,7 +464,7 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistencyTest do
     |> to_source_files()
     |> run_check(DoKeywordFunctionsLineConsistency)
     |> assert_issues(fn issues ->
-      assert Enum.count(issues) == 12
+      assert Enum.count(issues) == 15
 
       assert 3 ==
                issues
@@ -481,7 +481,7 @@ defmodule CredoExt.Check.Readability.DoKeywordFunctionsLineConsistencyTest do
                |> Enum.filter(fn issue -> issue.scope == "InvalidModule3.get_type" end)
                |> Enum.count()
 
-      assert 0 ==
+      assert 3 ==
                issues
                |> Enum.filter(fn issue -> issue.scope == "InvalidModule4.test" end)
                |> Enum.count()
